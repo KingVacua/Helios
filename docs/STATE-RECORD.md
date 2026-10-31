@@ -30,6 +30,7 @@
 
 ## Active work
 
+- **Orca (KingVacua/Orca, created 2026-10-31)** — the connective operating layer established as Apollyon's true building blocks: seven-block architecture, three-tier boundary model (constitutional / governed / adaptive), self-awareness model (self-state, status taxonomy, epistemic honesty, self-checking loops), governance authority matrix, and machine-readable engine registry. Architecture accepted; running service not deployed.
 - ApollyonCore branch `apollyon/ledger-checkpoint-and-board-export`: ledger sidecar checkpoint, conflict-state handling, unwitnessed status reporting, inheritance quarantine path. Known limit: removing both the ledger and sidecar is not detected.
 - Repository-backed continuity, review, recovery, and monitoring workflows for BOOK-VACUA (in KingVacua/VacuaInterval).
 - ApollyonCore CI watch automation (created 2026-10-31): 30-minute timed check reporting pass/failure once per completed CI run.

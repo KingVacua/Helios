@@ -26,6 +26,7 @@ Helios holds the durable identity of the project:
 
 | Repository | Role |
 |---|---|
+| [KingVacua/Orca](https://github.com/KingVacua/Orca) | The connective operating layer — Apollyon's true building blocks: architecture, boundary model, self-awareness, governance, engine registry. |
 | [KingVacua/ApollyonCore](https://github.com/KingVacua/ApollyonCore) | Local review kernel: task/evidence review, CLI, append-only hash-chained ledger. Recommendation-only by documented scope. |
 | [KingVacua/VacuaInterval](https://github.com/KingVacua/VacuaInterval) | Company foundation and BOOK-VACUA canon, including the MCP snapshot bridge Apollyon uses to communicate with The Book. |
 | [KingVacua/my-device](https://github.com/KingVacua/my-device) | Phone-usage records and capability catalog. |
