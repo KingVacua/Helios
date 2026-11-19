@@ -1,0 +1,31 @@
+{
+  "profile_id": "AP-LEARN-BASELINE-001",
+  "profile_title": "Apollyon / Orca — Evidence-Linked Learning Baseline Profile v0.1",
+  "profile_path": "docs/baselines/learning-profile-v0.1.md",
+  "status": "ACCEPTED_DESIGN",
+  "approved_by": "Vacua",
+  "approval_reference": "Approve this baseline profile",
+  "approved_at": "2026-11-01T02:59:00-06:00",
+  "approval_session": "https://www.perplexity.ai/search/6b9a41b0-8223-4687-9d9b-10cb5b94ca4f",
+  "supersedes": null,
+  "original_artifact": {
+    "sha256": "fa809aeeb31a4f9fcac60a5ec280f31f81ed93a537dd76c9f4bd8a31d23cb731",
+    "location": "Perplexity session attachment",
+    "retrievable": false,
+    "checked": ["Perplexity session download", "KingVacua GitHub repositories", "Google Drive"],
+    "checked_at": "2026-11-18"
+  },
+  "reconstruction": {
+    "revision": "r1",
+    "sha256": "0994413042593feecdd83ac5a70b81aa154efe03321793917b43ef25e4bc72c6",
+    "matches_original": false,
+    "source": "Recorded description of the profile in the approval session",
+    "acceptance": "PENDING_REACCEPTANCE",
+    "created_at": "2026-11-18"
+  },
+  "scope_limits": [
+    "No learning service installed",
+    "No automatic capture or guaranteed cross-session recall",
+    "No change to context boundaries, connection admissions, or exact-action approval requirements"
+  ]
+}

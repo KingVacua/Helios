@@ -1,1 +1,6 @@
 .pre-push-audit.conf
+# repo health monitor runtime files
+.git/repo-health.lock
+.git/repo-health-latest.json
+__pycache__/
+*.pyc
