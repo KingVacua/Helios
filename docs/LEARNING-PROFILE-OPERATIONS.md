@@ -7,7 +7,8 @@ How to use, verify, and monitor the Evidence-Linked Learning Baseline Profile (`
 | Path | Role |
 |---|---|
 | `docs/baselines/learning-profile-v0.1.md` | The profile (reconstruction r1; see its provenance notice) |
-| `docs/baselines/learning-profile-v0.1.acceptance.json` | Vacua's acceptance record, kept separate so the profile is never rewritten to record approval |
+| `docs/baselines/learning-profile-v0.1-r1.acceptance.json` | **Current binding acceptance**: Vacua re-approved r1 on 2026-11-18 (`ACCEPTED_DESIGN`) |
+| `docs/baselines/learning-profile-v0.1.acceptance.json` | Original 2026-11-01 acceptance record, preserved unchanged (original hash `fa809aee…`, not recovered) |
 | `tools/repo_health.py` | Bounded health monitor for this repository |
 | `tests/test_profile_health.py` | Profile integrity, acceptance linkage, and monitor cadence tests |
 
@@ -17,7 +18,7 @@ How to use, verify, and monitor the Evidence-Linked Learning Baseline Profile (`
 python3 -m unittest discover -s tests -v
 ```
 
-The integrity test compares the profile's SHA-256 with `reconstruction.sha256` in the acceptance record. Any edit to the profile fails that test until a new version is created and accepted. Edit by adding a new version file, not by changing v0.1.
+The integrity test compares the profile's SHA-256 with `sha256` in the r1 acceptance record. Any edit to the profile fails that test until a new version is created and accepted. Edit by adding a new version file, not by changing v0.1.
 
 ## Health monitor
 
@@ -26,7 +27,7 @@ python3 tools/repo_health.py --once     # one check, prints JSON, exit 0 = OK
 python3 tools/repo_health.py --watch    # periodic loop
 ```
 
-Checks: profile hash vs. acceptance record, free disk space, system load, and `git status`.
+Checks: profile hash vs. the r1 acceptance record (and that it is `ACCEPTED_DESIGN`), free disk space, system load, and `git status`.
 
 "Reducing stress" means the monitor reduces **its own** workload under pressure:
 

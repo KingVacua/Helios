@@ -1,0 +1,23 @@
+{
+  "profile_id": "AP-LEARN-BASELINE-001",
+  "profile_title": "Apollyon / Orca — Evidence-Linked Learning Baseline Profile v0.1",
+  "profile_path": "docs/baselines/learning-profile-v0.1.md",
+  "revision": "r1",
+  "sha256": "0994413042593feecdd83ac5a70b81aa154efe03321793917b43ef25e4bc72c6",
+  "status": "ACCEPTED_DESIGN",
+  "approved_by": "Vacua",
+  "approval_reference": "Re-approve the rebuilt learning profile v0.1 and record the acceptance",
+  "approved_at": "2026-11-18T18:09:16-06:00",
+  "approval_session": "https://www.perplexity.ai/computer/tasks/00255324-5f0d-4326-a016-ff2527672470",
+  "approved_text_commit": "79f2e8b7dc912bb2dab9d183b5d46b421ff2c054",
+  "supersedes": {
+    "record": "docs/baselines/learning-profile-v0.1.acceptance.json",
+    "original_sha256": "fa809aeeb31a4f9fcac60a5ec280f31f81ed93a537dd76c9f4bd8a31d23cb731",
+    "relationship": "Accepts reconstruction r1 as the binding text of v0.1. The original acceptance record is preserved unchanged. If the original artifact is recovered, it is stored beside r1 and does not overwrite it."
+  },
+  "scope_limits": [
+    "No learning service installed",
+    "No automatic capture or guaranteed cross-session recall",
+    "No change to context boundaries, connection admissions, or exact-action approval requirements"
+  ]
+}
