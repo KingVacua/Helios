@@ -27,6 +27,7 @@
 - Session Mesh Manifest v1.1
 - SEEL v0.5 accepted design direction
 - VacuaInterval Apollyon Inheritance Atlas v1.0 (original portable onboarding/governance reference)
+- Evidence-Linked Learning Baseline Profile v0.1 (`AP-LEARN-BASELINE-001`), reconstruction r1 — `ACCEPTED_DESIGN`, re-approved by Vacua 2026-11-18 (`docs/baselines/learning-profile-v0.1-r1.acceptance.json`). Original 2026-11-01 artifact (`fa809aee…`) not recovered; its acceptance record is preserved unchanged.
 
 ## Active work
 
@@ -45,6 +46,17 @@
 5. Protected ledger, policy reference, and recovery procedure not deployed.
 6. End-to-end containment tests (descendants, restart, replay, false-positive recovery) not run.
 7. Legacy `AP-SRC` identifier collisions between documents — use filenames and current file references until an approved mapping resolves them.
+
+## Status update — 2026-11-18
+
+Confirmed from GitHub (merged and CI-green on `main`):
+
+- Helios #1 — learning profile r1, acceptance records, bounded repo health monitor, tests. Local Gitleaks 8.21.2 scan clean; pre-push audit passing.
+- Orca #1 — recommendation-only build and learning loop plus transactional SQLite review store; CI recorded on Python 3.10–3.12 (74 tests).
+- VacuaInterval #22 — Story Council escalates margins below 0.05 to Vacua; supersedes #16.
+- ApollyonCore #1 merged 2026-11-16; branches `ledger-checkpoint-and-board-export` and `ops-board-integration` have no commits missing from `main`.
+
+Still open: SEEL is designed, not built; no persistent runtime host is selected; the health monitor is not scheduled on any host.
 
 ## Superseded decisions
 

@@ -11,6 +11,7 @@ from tools import repo_health  # noqa: E402
 
 PROFILE = ROOT / "docs/baselines/learning-profile-v0.1.md"
 ACCEPTANCE = ROOT / "docs/baselines/learning-profile-v0.1.acceptance.json"
+R1_ACCEPTANCE = ROOT / "docs/baselines/learning-profile-v0.1-r1.acceptance.json"
 
 
 class ProfileIntegrityTests(unittest.TestCase):
@@ -30,8 +31,30 @@ class ProfileIntegrityTests(unittest.TestCase):
         )
         self.assertFalse(self.record["reconstruction"]["matches_original"])
 
-    def test_reconstruction_is_not_claimed_as_accepted(self):
+    def test_original_record_preserved_unchanged(self):
         self.assertEqual(self.record["reconstruction"]["acceptance"], "PENDING_REACCEPTANCE")
+
+
+class ReacceptanceTests(unittest.TestCase):
+    def setUp(self):
+        self.r1 = json.loads(R1_ACCEPTANCE.read_text())
+        self.original = json.loads(ACCEPTANCE.read_text())
+
+    def test_r1_accepts_the_current_profile_text(self):
+        actual = hashlib.sha256(PROFILE.read_bytes()).hexdigest()
+        self.assertEqual(self.r1["sha256"], actual)
+        self.assertEqual(self.r1["sha256"], self.original["reconstruction"]["sha256"])
+        self.assertEqual(self.r1["status"], "ACCEPTED_DESIGN")
+        self.assertEqual(self.r1["approved_by"], "Vacua")
+
+    def test_r1_links_superseded_record_and_original_hash(self):
+        sup = self.r1["supersedes"]
+        self.assertEqual(sup["record"], "docs/baselines/learning-profile-v0.1.acceptance.json")
+        self.assertEqual(sup["original_sha256"], self.original["original_artifact"]["sha256"])
+
+    def test_monitor_reads_r1_record(self):
+        self.assertEqual(repo_health.ACCEPTANCE, R1_ACCEPTANCE)
+        self.assertTrue(repo_health.check_profile()["ok"])
 
 
 class CadenceTests(unittest.TestCase):

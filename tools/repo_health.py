@@ -20,7 +20,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 PROFILE = ROOT / "docs/baselines/learning-profile-v0.1.md"
-ACCEPTANCE = ROOT / "docs/baselines/learning-profile-v0.1.acceptance.json"
+ACCEPTANCE = ROOT / "docs/baselines/learning-profile-v0.1-r1.acceptance.json"
 GIT_DIR = ROOT / ".git"
 LOCK = GIT_DIR / "repo-health.lock"
 REPORT = GIT_DIR / "repo-health-latest.json"
@@ -54,7 +54,10 @@ def detect_pressure(free_bytes: int, load_per_cpu: float | None) -> list[str]:
 
 def check_profile() -> dict:
     try:
-        expected = json.loads(ACCEPTANCE.read_text())["reconstruction"]["sha256"]
+        record = json.loads(ACCEPTANCE.read_text())
+        if record["status"] != "ACCEPTED_DESIGN":
+            return {"ok": False, "error": "not_accepted"}
+        expected = record["sha256"]
         actual = sha256(PROFILE)
     except (OSError, KeyError, ValueError) as exc:
         return {"ok": False, "error": type(exc).__name__}
