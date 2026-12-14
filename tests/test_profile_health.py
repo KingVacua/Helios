@@ -1,8 +1,13 @@
 import hashlib
 import json
+import os
+import subprocess
 import sys
+import tempfile
+import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
@@ -75,6 +80,55 @@ class CadenceTests(unittest.TestCase):
         self.assertEqual(repo_health.detect_pressure(10**12, 0.1), [])
         self.assertEqual(repo_health.detect_pressure(1, 9.0), ["low_disk", "high_load"])
         self.assertEqual(repo_health.detect_pressure(10**12, None), [])
+
+
+class LockTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.lock = Path(self.tmp.name) / "repo-health.lock"
+        patcher = mock.patch.object(repo_health, "LOCK", self.lock)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    @staticmethod
+    def dead_pid() -> int:
+        proc = subprocess.Popen([sys.executable, "-c", "pass"])
+        proc.wait()
+        return proc.pid
+
+    def test_acquire_writes_pid_and_timestamp(self):
+        self.assertTrue(repo_health.acquire_lock())
+        pid, stamp = self.lock.read_text().split()
+        self.assertEqual(int(pid), os.getpid())
+        self.assertLess(abs(float(stamp) - time.time()), 60)
+
+    def test_live_lock_is_respected(self):
+        self.lock.write_text(f"{os.getpid()} {time.time():.0f}")
+        self.assertFalse(repo_health.acquire_lock())
+        self.assertTrue(self.lock.exists())
+
+    def test_dead_holder_pid_is_broken(self):
+        self.lock.write_text(f"{self.dead_pid()} {time.time():.0f}")
+        self.assertTrue(repo_health.acquire_lock())
+        self.assertEqual(int(self.lock.read_text().split()[0]), os.getpid())
+
+    def test_lock_older_than_limit_is_broken(self):
+        old = time.time() - repo_health.LOCK_STALE_AFTER - 60
+        self.lock.write_text(f"{os.getpid()} {old:.0f}")
+        self.assertTrue(repo_health.acquire_lock())
+
+    def test_unparsed_lock_falls_back_to_mtime(self):
+        self.lock.write_text("garbage")
+        old = time.time() - repo_health.LOCK_STALE_AFTER - 60
+        os.utime(self.lock, (old, old))
+        self.assertTrue(repo_health.acquire_lock())
+
+    def test_staleness_reason_names_the_cause(self):
+        self.lock.write_text(f"{self.dead_pid()} {time.time():.0f}")
+        stale, reason = repo_health.lock_staleness(self.lock)
+        self.assertTrue(stale)
+        self.assertIn("not running", reason)
 
 
 if __name__ == "__main__":

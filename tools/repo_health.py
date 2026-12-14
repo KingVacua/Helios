@@ -29,6 +29,7 @@ NORMAL_INTERVAL = 300
 BACKOFF_STEPS = (600, 1200, 1800)
 MIN_FREE_BYTES = 500 * 1024 * 1024
 MAX_LOAD_PER_CPU = 1.5
+LOCK_STALE_AFTER = 1800  # seconds; a --watch lock older than this is stale
 
 
 def sha256(path: Path) -> str:
@@ -104,14 +105,68 @@ def write_report(report: dict) -> None:
         REPORT.write_text(json.dumps(report, indent=2) + "\n")
 
 
-def acquire_lock() -> bool:
-    try:
-        fd = os.open(LOCK, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
-    except FileExistsError:
+def _pid_alive(pid: int) -> bool:
+    if pid <= 0:
         return False
-    os.write(fd, str(os.getpid()).encode())
-    os.close(fd)
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    except OSError:
+        return True
     return True
+
+
+def lock_staleness(lock: Path, now: float | None = None) -> tuple[bool, str]:
+    """Return (is_stale, reason) for a lock file.
+
+    A lock is stale when its holder PID is gone or when it is older than
+    LOCK_STALE_AFTER seconds. The file holds "<pid> <unix time>". Content that
+    does not parse falls back to the file modification time.
+    """
+    try:
+        raw = lock.read_text(encoding="utf-8").strip()
+    except OSError as exc:
+        return False, f"unreadable ({type(exc).__name__})"
+    now = time.time() if now is None else now
+    pid: int | None = None
+    created: float | None = None
+    parts = raw.split()
+    if len(parts) == 2:
+        try:
+            pid, created = int(parts[0]), float(parts[1])
+        except ValueError:
+            pid, created = None, None
+    if created is None:
+        try:
+            created = lock.stat().st_mtime
+        except OSError:
+            return False, "unreadable"
+    age = now - created
+    if age > LOCK_STALE_AFTER:
+        return True, f"held for {int(age)}s (limit {LOCK_STALE_AFTER}s)"
+    if pid is not None and not _pid_alive(pid):
+        return True, f"holder pid {pid} is not running"
+    return False, ""
+
+
+def acquire_lock() -> bool:
+    for _ in range(2):
+        try:
+            fd = os.open(LOCK, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+        except FileExistsError:
+            stale, reason = lock_staleness(LOCK)
+            if not stale:
+                return False
+            print(f"breaking stale repo_health lock: {reason}", file=sys.stderr)
+            LOCK.unlink(missing_ok=True)
+            continue
+        os.write(fd, f"{os.getpid()} {time.time():.0f}".encode())
+        os.close(fd)
+        return True
+    return False
 
 
 def main(argv: list[str] | None = None) -> int:
