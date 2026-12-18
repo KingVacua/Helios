@@ -11,9 +11,11 @@ import argparse
 import hashlib
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
 from datetime import datetime, timezone
 from pathlib import Path
@@ -30,10 +32,166 @@ BACKOFF_STEPS = (600, 1200, 1800)
 MIN_FREE_BYTES = 500 * 1024 * 1024
 MAX_LOAD_PER_CPU = 1.5
 LOCK_STALE_AFTER = 1800  # seconds; a --watch lock older than this is stale
+MAX_FILE_BYTES = 1024 * 1024
+BASELINE_APPROVED_AT = datetime(2026, 11, 1, tzinfo=timezone.utc)
+HEX64 = re.compile(r"^[0-9a-fA-F]{64}$")
+REQUIRED_ACCEPTANCE_FIELDS = ("status", "sha256")
+ALLOWED_ACCEPTANCE_FIELDS = frozenset({
+    "profile_id", "profile_title", "profile_path", "revision", "sha256",
+    "status", "approved_by", "approval_reference", "approved_at",
+    "approval_session", "approved_text_commit", "supersedes", "scope_limits",
+})
+ALLOWED_SUPERSEDES_FIELDS = frozenset({"record", "original_sha256", "relationship"})
+
+
+class InputError(ValueError):
+    """A profile or acceptance input cannot be read or validated."""
+
+
+class PlainArgumentParser(argparse.ArgumentParser):
+    def error(self, message):
+        print(f"Error: {message}", file=sys.stderr)
+        raise SystemExit(2)
 
 
 def sha256(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def _read_limited(path: Path, limit: int = MAX_FILE_BYTES) -> bytes:
+    try:
+        info = path.stat()
+    except OSError as exc:
+        raise InputError(f"{path}: cannot read ({type(exc).__name__}: {exc.strerror or exc})")
+    if not path.is_file():
+        raise InputError(f"{path}: not a regular file")
+    if info.st_size > limit:
+        raise InputError(f"{path}: file too large ({info.st_size} bytes; limit {limit})")
+    if info.st_size == 0:
+        raise InputError(f"{path}: file is empty")
+    try:
+        return path.read_bytes()
+    except OSError as exc:
+        raise InputError(f"{path}: cannot read ({type(exc).__name__}: {exc.strerror or exc})")
+
+
+def _validate_relative_path(value, field: str, prefix: str) -> None:
+    if not isinstance(value, str) or not value.strip():
+        raise InputError(prefix + f"{field} must be a non-empty relative path string")
+    if (
+        value.startswith("/") or value.startswith("~") or "\\" in value
+        or "\x00" in value or re.match(r"^[A-Za-z]:", value)
+    ):
+        raise InputError(prefix + f"{field} must be a safe relative path")
+    parts = value.split("/")
+    if any(part in ("", ".", "..") for part in parts):
+        raise InputError(prefix + f"{field} must be a safe relative path")
+
+
+def _validate_identifier(value, field: str, prefix: str) -> None:
+    if not isinstance(value, str) or not value.strip():
+        raise InputError(prefix + f"{field} must be a non-empty string")
+    if "/" in value or "\\" in value or "\x00" in value or ".." in value or any(ord(ch) < 32 for ch in value):
+        raise InputError(prefix + f"{field} must not contain path separators, '..', NUL, or control characters")
+
+
+def _validate_approved_at(value, prefix: str) -> None:
+    if not isinstance(value, str) or not value.strip():
+        raise InputError(prefix + "approved_at must be an ISO-8601 date string")
+    text = value.strip()
+    if text.endswith(("Z", "z")):
+        text = text[:-1] + "+00:00"
+    try:
+        parsed = datetime.fromisoformat(text)
+    except ValueError:
+        raise InputError(prefix + "approved_at is not a valid ISO-8601 date")
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=timezone.utc)
+    if parsed > datetime.now(timezone.utc):
+        raise InputError(prefix + "approved_at is in the future")
+    if parsed < BASELINE_APPROVED_AT:
+        raise InputError(prefix + f"approved_at is before the baseline ({BASELINE_APPROVED_AT.date().isoformat()})")
+
+
+def _validate_acceptance(record) -> None:
+    prefix = f"{ACCEPTANCE}: "
+    if not isinstance(record, dict):
+        raise InputError(prefix + f"expected a JSON object, got {type(record).__name__}")
+    unknown = sorted(set(record) - ALLOWED_ACCEPTANCE_FIELDS)
+    if unknown:
+        raise InputError(prefix + "unknown field(s): " + ", ".join(unknown))
+    missing = [field for field in REQUIRED_ACCEPTANCE_FIELDS if field not in record]
+    if missing:
+        raise InputError(prefix + "missing required field(s): " + ", ".join(missing))
+    for field in (
+        "profile_title", "revision", "approved_by", "approval_reference",
+        "approval_session", "approved_text_commit",
+    ):
+        if field in record:
+            value = record[field]
+            if not isinstance(value, str) or not value.strip():
+                raise InputError(prefix + f"{field} must be a non-empty string")
+    if "profile_id" in record:
+        _validate_identifier(record["profile_id"], "profile_id", prefix)
+    if "profile_path" in record:
+        _validate_relative_path(record["profile_path"], "profile_path", prefix)
+    status = record["status"]
+    if not isinstance(status, str):
+        raise InputError(prefix + "status must be a string")
+    if status != "ACCEPTED_DESIGN":
+        raise InputError(prefix + f"not_accepted (status={status!r}, expected 'ACCEPTED_DESIGN')")
+    expected = record["sha256"]
+    if not isinstance(expected, str) or not HEX64.match(expected):
+        raise InputError(prefix + "sha256 must be a 64-character hex string")
+    if "approved_at" in record:
+        _validate_approved_at(record["approved_at"], prefix)
+    if "supersedes" in record:
+        supersedes = record["supersedes"]
+        if supersedes is not None:
+            if not isinstance(supersedes, dict):
+                raise InputError(prefix + "supersedes must be an object or null")
+            unknown = sorted(set(supersedes) - ALLOWED_SUPERSEDES_FIELDS)
+            if unknown:
+                raise InputError(prefix + "unknown supersedes field(s): " + ", ".join(unknown))
+            if "record" in supersedes:
+                _validate_relative_path(supersedes["record"], "supersedes.record", prefix)
+            if "original_sha256" in supersedes:
+                original = supersedes["original_sha256"]
+                if not isinstance(original, str) or not HEX64.match(original):
+                    raise InputError(prefix + "supersedes.original_sha256 must be a 64-character hex string")
+            if "relationship" in supersedes:
+                relationship = supersedes["relationship"]
+                if not isinstance(relationship, str) or not relationship.strip():
+                    raise InputError(prefix + "supersedes.relationship must be a non-empty string")
+    if "scope_limits" in record:
+        limits = record["scope_limits"]
+        if not isinstance(limits, list) or not all(isinstance(item, str) and item.strip() for item in limits):
+            raise InputError(prefix + "scope_limits must be a list of non-empty strings")
+
+
+def _load_acceptance() -> dict:
+    raw = _read_limited(ACCEPTANCE)
+    try:
+        text = raw.decode("utf-8")
+    except UnicodeDecodeError as exc:
+        raise InputError(f"{ACCEPTANCE}: invalid UTF-8 ({exc.reason})")
+    try:
+        record = json.loads(text)
+    except RecursionError:
+        raise InputError(f"{ACCEPTANCE}: invalid JSON (nesting too deep)")
+    except ValueError as exc:
+        if isinstance(exc, json.JSONDecodeError):
+            detail = f"{exc.msg} at line {exc.lineno} column {exc.colno}"
+        else:
+            detail = str(exc)
+        raise InputError(f"{ACCEPTANCE}: invalid JSON ({detail})")
+    _validate_acceptance(record)
+    return record
+
+
+def _profile_sha256() -> str:
+    raw = _read_limited(PROFILE)
+    return hashlib.sha256(raw).hexdigest()
 
 
 def next_interval(pressure: bool, backoff_level: int) -> tuple[int, int]:
@@ -55,14 +213,21 @@ def detect_pressure(free_bytes: int, load_per_cpu: float | None) -> list[str]:
 
 def check_profile() -> dict:
     try:
-        record = json.loads(ACCEPTANCE.read_text())
-        if record["status"] != "ACCEPTED_DESIGN":
-            return {"ok": False, "error": "not_accepted"}
+        record = _load_acceptance()
         expected = record["sha256"]
-        actual = sha256(PROFILE)
-    except (OSError, KeyError, ValueError) as exc:
-        return {"ok": False, "error": type(exc).__name__}
-    return {"ok": actual == expected, "expected": expected, "actual": actual}
+        actual = _profile_sha256()
+    except InputError as exc:
+        return {"ok": False, "error": str(exc)}
+    except Exception as exc:
+        return {"ok": False, "error": f"{ACCEPTANCE}: unexpected error ({type(exc).__name__})"}
+    if actual != expected.lower():
+        return {
+            "ok": False,
+            "expected": expected,
+            "actual": actual,
+            "error": f"{PROFILE}: sha256 mismatch",
+        }
+    return {"ok": True, "expected": expected, "actual": actual}
 
 
 def load_per_cpu() -> float | None:
@@ -85,7 +250,10 @@ def git_status() -> dict:
 
 
 def run_check() -> dict:
-    free = shutil.disk_usage(ROOT).free
+    try:
+        free = shutil.disk_usage(ROOT).free
+    except OSError:
+        free = 0
     load = load_per_cpu()
     pressure = detect_pressure(free, load)
     report = {
@@ -100,9 +268,32 @@ def run_check() -> dict:
     return report
 
 
-def write_report(report: dict) -> None:
-    if GIT_DIR.is_dir():
-        REPORT.write_text(json.dumps(report, indent=2) + "\n")
+def write_report(report: dict) -> str | None:
+    if not GIT_DIR.is_dir():
+        return f"{GIT_DIR}: state folder is missing"
+    try:
+        text = json.dumps(report, indent=2, sort_keys=True) + "\n"
+    except (TypeError, ValueError) as exc:
+        return f"{REPORT}: cannot encode report ({type(exc).__name__})"
+    tmp: Path | None = None
+    try:
+        fd, name = tempfile.mkstemp(prefix=f".{REPORT.name}.", suffix=".tmp", dir=str(GIT_DIR))
+        tmp = Path(name)
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(text)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(tmp, REPORT)
+        tmp = None
+        return None
+    except OSError as exc:
+        return f"{REPORT}: cannot write report ({type(exc).__name__}: {exc.strerror or exc})"
+    finally:
+        if tmp is not None:
+            try:
+                tmp.unlink()
+            except OSError:
+                pass
 
 
 def _pid_alive(pid: int) -> bool:
@@ -163,26 +354,42 @@ def acquire_lock() -> bool:
             print(f"breaking stale repo_health lock: {reason}", file=sys.stderr)
             LOCK.unlink(missing_ok=True)
             continue
-        os.write(fd, f"{os.getpid()} {time.time():.0f}".encode())
-        os.close(fd)
+        try:
+            os.write(fd, f"{os.getpid()} {time.time():.0f}".encode())
+        finally:
+            os.close(fd)
         return True
     return False
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = PlainArgumentParser(description=__doc__)
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--once", action="store_true", help="run one check (default)")
     mode.add_argument("--watch", action="store_true", help="run periodically")
+    parser.add_argument("--json", action="store_true", help="print JSON report only on stdout")
     args = parser.parse_args(argv)
 
     if not args.watch:
         report = run_check()
-        write_report(report)
-        print(json.dumps(report, indent=2))
-        return 0 if report["status"] == "OK" else 1
+        report_error = write_report(report)
+        if report_error:
+            print(f"Error: {report_error}", file=sys.stderr)
+        profile_error = report["profile"].get("error")
+        if profile_error:
+            print(f"Error: {profile_error}", file=sys.stderr)
+        print(json.dumps(report, indent=2, sort_keys=True))
+        return 0 if report["status"] == "OK" and report_error is None else 1
 
-    if not acquire_lock():
+    if not GIT_DIR.is_dir():
+        print(f"Error: {GIT_DIR}: state folder is missing", file=sys.stderr)
+        return 2
+    try:
+        acquired = acquire_lock()
+    except OSError as exc:
+        print(f"Error: {LOCK}: cannot create lock ({type(exc).__name__}: {exc.strerror or exc})", file=sys.stderr)
+        return 2
+    if not acquired:
         print("another repo_health instance holds the lock", file=sys.stderr)
         return 2
     level = 0
@@ -191,12 +398,22 @@ def main(argv: list[str] | None = None) -> int:
             report = run_check()
             interval, level = next_interval(bool(report["pressure"]), level)
             report["next_check_seconds"] = interval
-            write_report(report)
+            report_error = write_report(report)
+            if report_error:
+                print(f"Error: {report_error}", file=sys.stderr)
+            profile_error = report["profile"].get("error")
+            if profile_error:
+                print(f"Error: {profile_error}", file=sys.stderr)
+            if args.json:
+                print(json.dumps(report, indent=2, sort_keys=True), flush=True)
             time.sleep(interval)
     except KeyboardInterrupt:
         return 0
     finally:
-        LOCK.unlink(missing_ok=True)
+        try:
+            LOCK.unlink(missing_ok=True)
+        except OSError:
+            pass
 
 
 if __name__ == "__main__":
