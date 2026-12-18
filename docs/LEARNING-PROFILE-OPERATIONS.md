@@ -11,6 +11,8 @@ How to use, verify, and monitor the Evidence-Linked Learning Baseline Profile (`
 | `docs/baselines/learning-profile-v0.1.acceptance.json` | Original 2026-11-01 acceptance record, preserved unchanged (original hash `fa809aee…`, not recovered) |
 | `tools/repo_health.py` | Bounded health monitor for this repository |
 | `tests/test_profile_health.py` | Profile integrity, acceptance linkage, and monitor cadence tests |
+| `tests/test_repo_health_hardening.py` | Bad-input, state-folder, output-stability, and CLI hardening tests |
+| `docs/audits/repo-health-hardening.md` | Adversarial audit record for the monitor |
 
 ## Verify the profile
 
@@ -24,10 +26,21 @@ The integrity test compares the profile's SHA-256 with `sha256` in the r1 accept
 
 ```bash
 python3 tools/repo_health.py --once     # one check, prints JSON, exit 0 = OK
+python3 tools/repo_health.py --once --json  # same JSON-only stdout mode
 python3 tools/repo_health.py --watch    # periodic loop
 ```
 
 Checks: profile hash vs. the r1 acceptance record (and that it is `ACCEPTED_DESIGN`), free disk space, system load, and `git status`.
+
+### Input rules and error output
+
+- The acceptance record must be a JSON object up to 1 MiB with required `status: "ACCEPTED_DESIGN"` and a 64-character hex `sha256`. Only fields present in the r1 record are accepted; unknown fields, missing required fields, wrong types, nested lists in scalar/list fields, invalid UTF-8, invalid JSON, and oversized files are refused. The Markdown profile must be non-empty, at most 1 MiB, and match the recorded hash.
+- `approved_at`, when present, must be an ISO-8601 date. It is refused if it is unparseable, in the future, or before the original v0.1 baseline date `2026-11-01`. `profile_path` and `supersedes.record` must be safe relative paths without `..`; `profile_id` accepts opaque Unicode text but refuses path separators, `..`, NUL, and control characters.
+- There is no repo list, score, count, or per-day baseline input in this tool. Extra JSON fields are refused as unknown; other files in `docs/baselines/` are ignored. The monitor checks the one configured profile (`AP-LEARN-BASELINE-001`), not a multi-profile list.
+- A bad input exits nonzero and writes one plain `Error: <file>: <problem>` line to stderr; the JSON report stays on stdout and never contains a traceback. Bad arguments print one plain `Error:` line and exit 2 without a usage dump.
+- The JSON report uses a fixed sorted key order. Profile results and error lines are deterministic; live measurements (`time`, disk free, load) change between runs. `--json` adds no warning lines to stdout.
+- The monitor writes only `.git/repo-health-latest.json` (atomically through a temporary file in `.git`) and `.git/repo-health.lock` during `--watch`. A missing or read-only `.git` state folder gives one plain error line and no partial report. `docs/baselines/` is read-only input and is never written.
+- It never reads a token or calls the network.
 
 "Reducing stress" means the monitor reduces **its own** workload under pressure:
 
