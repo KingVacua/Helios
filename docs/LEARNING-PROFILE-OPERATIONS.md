@@ -35,9 +35,10 @@ Checks: profile hash vs. the r1 acceptance record (and that it is `ACCEPTED_DESI
 ### Input rules and error output
 
 - The acceptance record must be a JSON object up to 1 MiB with required `status: "ACCEPTED_DESIGN"` and a 64-character hex `sha256`. Only fields present in the r1 record are accepted; unknown fields, missing required fields, wrong types, nested lists in scalar/list fields, invalid UTF-8, invalid JSON, and oversized files are refused. The Markdown profile must be non-empty, at most 1 MiB, and match the recorded hash.
-- `approved_at`, when present, must be an ISO-8601 date. It is refused if it is unparseable, in the future, or before the original v0.1 baseline date `2026-11-01`. `profile_path` and `supersedes.record` must be safe relative paths without `..`; `profile_id` accepts opaque Unicode text but refuses path separators, `..`, NUL, and control characters.
+- `approved_at`, when present, must be an ISO-8601 date. It is refused if it is unparseable, has a malformed or out-of-range time zone offset, is in the future, or is before the original v0.1 baseline date `2026-11-01`. `profile_path` and `supersedes.record` must be safe relative paths without `..`; `profile_id` accepts opaque Unicode text but refuses path separators, `..`, NUL, and control characters.
+- A second active `*.acceptance.json` record in `docs/baselines/` that claims the same `profile_id` is refused as a duplicate. A historical record named by the active record's `supersedes.record` is allowed. A directory with more than 256 baseline entries is refused.
 - There is no repo list, score, count, or per-day baseline input in this tool. Extra JSON fields are refused as unknown; other files in `docs/baselines/` are ignored. The monitor checks the one configured profile (`AP-LEARN-BASELINE-001`), not a multi-profile list.
-- A bad input exits nonzero and writes one plain `Error: <file>: <problem>` line to stderr; the JSON report stays on stdout and never contains a traceback. Bad arguments print one plain `Error:` line and exit 2 without a usage dump.
+- A bad input exits nonzero, writes one plain `Error: <file>: <problem>` line to stderr, and writes no report file (an old report stays unchanged). Error labels escape untrusted field names, status values and paths, and redact emails, tokens and absolute paths. The JSON report stays on stdout and never contains a traceback. Bad arguments print one plain `Error:` line and exit 2 without a usage dump.
 - The JSON report uses a fixed sorted key order. Profile results and error lines are deterministic; live measurements (`time`, disk free, load) change between runs. `--json` adds no warning lines to stdout.
 - The monitor writes only `.git/repo-health-latest.json` (atomically through a temporary file in `.git`) and `.git/repo-health.lock` during `--watch`. A missing or read-only `.git` state folder gives one plain error line and no partial report. `docs/baselines/` is read-only input and is never written.
 - It never reads a token or calls the network.
@@ -47,7 +48,7 @@ Checks: profile hash vs. the r1 acceptance record (and that it is `ACCEPTED_DESI
 - Normal interval: 5 minutes.
 - Under detected pressure (low disk or high load): backs off to 10, 20, then at most 30 minutes, and skips the `git status` call.
 - After recovery: returns to 5 minutes.
-- A lock file (`.git/repo-health.lock`) prevents overlapping instances.
+- A lock file (`.git/repo-health.lock`) prevents overlapping instances. If the clock jumps back and a lock timestamp is in the future with no live holder, the lock is treated as stale.
 - Only the latest report is kept (`.git/repo-health-latest.json`).
 
 It never deletes files, runs git maintenance, resets, commits, uses the network, or kills processes.

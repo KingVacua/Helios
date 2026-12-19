@@ -33,8 +33,17 @@ MIN_FREE_BYTES = 500 * 1024 * 1024
 MAX_LOAD_PER_CPU = 1.5
 LOCK_STALE_AFTER = 1800  # seconds; a --watch lock older than this is stale
 MAX_FILE_BYTES = 1024 * 1024
+MAX_BASELINE_FILES = 256
 BASELINE_APPROVED_AT = datetime(2026, 11, 1, tzinfo=timezone.utc)
 HEX64 = re.compile(r"^[0-9a-fA-F]{64}$")
+SAFE_LABEL_RE = re.compile(r"[^A-Za-z0-9_.-]")
+LONG_LABEL_RUN = re.compile(r"[A-Za-z0-9_-]{24,}")
+EMAIL_RE = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}")
+TOKEN_RE = re.compile(
+    r"\b(?:gh[pousr]_[A-Za-z0-9_]{8,}|github_pat_[A-Za-z0-9_]{8,}|"
+    r"sk-[A-Za-z0-9_-]{8,}|[A-Za-z0-9_-]{32,})\b"
+)
+ABS_PATH_RE = re.compile(r"(?<![\w.-])(?:/[A-Za-z0-9._-]+){2,}|[A-Za-z]:\\[^\s]+")
 REQUIRED_ACCEPTANCE_FIELDS = ("status", "sha256")
 ALLOWED_ACCEPTANCE_FIELDS = frozenset({
     "profile_id", "profile_title", "profile_path", "revision", "sha256",
@@ -58,21 +67,55 @@ def sha256(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
+def _display_path(path: Path) -> str:
+    try:
+        return path.relative_to(ROOT).as_posix()
+    except ValueError:
+        try:
+            return path.resolve().relative_to(ROOT.resolve()).as_posix()
+        except (OSError, ValueError):
+            return path.name or "path"
+
+
+def _safe_label(value, limit: int = 64) -> str:
+    if not isinstance(value, str):
+        value = str(value)
+    safe = SAFE_LABEL_RE.sub("?", value[:limit])
+    safe = LONG_LABEL_RUN.sub("[redacted]", safe)
+    if len(value) > limit:
+        safe += "..."
+    return safe or "[empty]"
+
+
+def _field_list(names) -> str:
+    shown = [_safe_label(name) for name in list(names)[:8]]
+    text = ", ".join(shown)
+    extra = len(names) - 8
+    return text + (f" (+{extra} more)" if extra > 0 else "")
+
+
+def _redact_text(text: str) -> str:
+    text = EMAIL_RE.sub("[email]", text)
+    text = TOKEN_RE.sub("[token]", text)
+    return ABS_PATH_RE.sub("[path]", text)
+
+
 def _read_limited(path: Path, limit: int = MAX_FILE_BYTES) -> bytes:
+    shown = _display_path(path)
     try:
         info = path.stat()
     except OSError as exc:
-        raise InputError(f"{path}: cannot read ({type(exc).__name__}: {exc.strerror or exc})")
+        raise InputError(f"{shown}: cannot read ({type(exc).__name__}: {exc.strerror or exc})")
     if not path.is_file():
-        raise InputError(f"{path}: not a regular file")
+        raise InputError(f"{shown}: not a regular file")
     if info.st_size > limit:
-        raise InputError(f"{path}: file too large ({info.st_size} bytes; limit {limit})")
+        raise InputError(f"{shown}: file too large ({info.st_size} bytes; limit {limit})")
     if info.st_size == 0:
-        raise InputError(f"{path}: file is empty")
+        raise InputError(f"{shown}: file is empty")
     try:
         return path.read_bytes()
     except OSError as exc:
-        raise InputError(f"{path}: cannot read ({type(exc).__name__}: {exc.strerror or exc})")
+        raise InputError(f"{shown}: cannot read ({type(exc).__name__}: {exc.strerror or exc})")
 
 
 def _validate_relative_path(value, field: str, prefix: str) -> None:
@@ -101,6 +144,18 @@ def _validate_approved_at(value, prefix: str) -> None:
     text = value.strip()
     if text.endswith(("Z", "z")):
         text = text[:-1] + "+00:00"
+    time_part = ""
+    if "T" in text:
+        time_part = text.split("T", 1)[1]
+    elif " " in text:
+        time_part = text.split(" ", 1)[1]
+    if time_part:
+        sign = max(time_part.rfind("+"), time_part.rfind("-"))
+        if sign != -1:
+            offset = time_part[sign:]
+            match = re.fullmatch(r"([+-])(\d{2})(?::?(\d{2}))?", offset)
+            if not match or int(match.group(2)) > 23 or int(match.group(3) or 0) > 59:
+                raise InputError(prefix + "approved_at is not a valid ISO-8601 date")
     try:
         parsed = datetime.fromisoformat(text)
     except ValueError:
@@ -114,12 +169,12 @@ def _validate_approved_at(value, prefix: str) -> None:
 
 
 def _validate_acceptance(record) -> None:
-    prefix = f"{ACCEPTANCE}: "
+    prefix = f"{_display_path(ACCEPTANCE)}: "
     if not isinstance(record, dict):
         raise InputError(prefix + f"expected a JSON object, got {type(record).__name__}")
     unknown = sorted(set(record) - ALLOWED_ACCEPTANCE_FIELDS)
     if unknown:
-        raise InputError(prefix + "unknown field(s): " + ", ".join(unknown))
+        raise InputError(prefix + "unknown field(s): " + _field_list(unknown))
     missing = [field for field in REQUIRED_ACCEPTANCE_FIELDS if field not in record]
     if missing:
         raise InputError(prefix + "missing required field(s): " + ", ".join(missing))
@@ -139,7 +194,9 @@ def _validate_acceptance(record) -> None:
     if not isinstance(status, str):
         raise InputError(prefix + "status must be a string")
     if status != "ACCEPTED_DESIGN":
-        raise InputError(prefix + f"not_accepted (status={status!r}, expected 'ACCEPTED_DESIGN')")
+        raise InputError(
+            prefix + f"not_accepted (status={_safe_label(status)!r}, expected 'ACCEPTED_DESIGN')"
+        )
     expected = record["sha256"]
     if not isinstance(expected, str) or not HEX64.match(expected):
         raise InputError(prefix + "sha256 must be a 64-character hex string")
@@ -152,7 +209,7 @@ def _validate_acceptance(record) -> None:
                 raise InputError(prefix + "supersedes must be an object or null")
             unknown = sorted(set(supersedes) - ALLOWED_SUPERSEDES_FIELDS)
             if unknown:
-                raise InputError(prefix + "unknown supersedes field(s): " + ", ".join(unknown))
+                raise InputError(prefix + "unknown supersedes field(s): " + _field_list(unknown))
             if "record" in supersedes:
                 _validate_relative_path(supersedes["record"], "supersedes.record", prefix)
             if "original_sha256" in supersedes:
@@ -169,23 +226,69 @@ def _validate_acceptance(record) -> None:
             raise InputError(prefix + "scope_limits must be a list of non-empty strings")
 
 
+def _parse_json_object(path: Path):
+    try:
+        raw = _read_limited(path)
+        text = raw.decode("utf-8")
+        data = json.loads(text)
+    except (InputError, UnicodeDecodeError, ValueError, RecursionError):
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def _check_duplicate_profile_id(record: dict) -> None:
+    profile_id = record.get("profile_id")
+    if not isinstance(profile_id, str):
+        return
+    baselines = ACCEPTANCE.parent
+    try:
+        entries = sorted(baselines.iterdir())
+    except OSError:
+        return
+    if len(entries) > MAX_BASELINE_FILES:
+        raise InputError(
+            f"{_display_path(baselines)}: too many baseline files (limit {MAX_BASELINE_FILES})"
+        )
+    superseded = set()
+    sup = record.get("supersedes")
+    if isinstance(sup, dict) and isinstance(sup.get("record"), str):
+        superseded.add(sup["record"])
+    own = _display_path(ACCEPTANCE)
+    for path in entries:
+        if path.name == ACCEPTANCE.name or not path.name.endswith(".acceptance.json"):
+            continue
+        if path.is_symlink() or not path.is_file():
+            continue
+        other_rel = _display_path(path)
+        if other_rel == own or other_rel in superseded:
+            continue
+        other = _parse_json_object(path)
+        if other is None or other.get("profile_id") != profile_id:
+            continue
+        raise InputError(
+            f"{own}: duplicate profile_id {_safe_label(profile_id)!r} "
+            f"also claimed by {_safe_label(path.name)}"
+        )
+
+
 def _load_acceptance() -> dict:
     raw = _read_limited(ACCEPTANCE)
     try:
         text = raw.decode("utf-8")
     except UnicodeDecodeError as exc:
-        raise InputError(f"{ACCEPTANCE}: invalid UTF-8 ({exc.reason})")
+        raise InputError(f"{_display_path(ACCEPTANCE)}: invalid UTF-8 ({exc.reason})")
     try:
         record = json.loads(text)
     except RecursionError:
-        raise InputError(f"{ACCEPTANCE}: invalid JSON (nesting too deep)")
+        raise InputError(f"{_display_path(ACCEPTANCE)}: invalid JSON (nesting too deep)")
     except ValueError as exc:
         if isinstance(exc, json.JSONDecodeError):
             detail = f"{exc.msg} at line {exc.lineno} column {exc.colno}"
         else:
             detail = str(exc)
-        raise InputError(f"{ACCEPTANCE}: invalid JSON ({detail})")
+        raise InputError(f"{_display_path(ACCEPTANCE)}: invalid JSON ({detail})")
     _validate_acceptance(record)
+    _check_duplicate_profile_id(record)
     return record
 
 
@@ -217,15 +320,15 @@ def check_profile() -> dict:
         expected = record["sha256"]
         actual = _profile_sha256()
     except InputError as exc:
-        return {"ok": False, "error": str(exc)}
+        return {"ok": False, "error": _redact_text(str(exc))}
     except Exception as exc:
-        return {"ok": False, "error": f"{ACCEPTANCE}: unexpected error ({type(exc).__name__})"}
+        return {"ok": False, "error": _redact_text(f"{_display_path(ACCEPTANCE)}: unexpected error ({type(exc).__name__})")}
     if actual != expected.lower():
         return {
             "ok": False,
             "expected": expected,
             "actual": actual,
-            "error": f"{PROFILE}: sha256 mismatch",
+            "error": f"{_display_path(PROFILE)}: sha256 mismatch",
         }
     return {"ok": True, "expected": expected, "actual": actual}
 
@@ -270,11 +373,11 @@ def run_check() -> dict:
 
 def write_report(report: dict) -> str | None:
     if not GIT_DIR.is_dir():
-        return f"{GIT_DIR}: state folder is missing"
+        return _redact_text(f"{_display_path(GIT_DIR)}: state folder is missing")
     try:
         text = json.dumps(report, indent=2, sort_keys=True) + "\n"
     except (TypeError, ValueError) as exc:
-        return f"{REPORT}: cannot encode report ({type(exc).__name__})"
+        return f"{_display_path(REPORT)}: cannot encode report ({type(exc).__name__})"
     tmp: Path | None = None
     try:
         fd, name = tempfile.mkstemp(prefix=f".{REPORT.name}.", suffix=".tmp", dir=str(GIT_DIR))
@@ -287,7 +390,9 @@ def write_report(report: dict) -> str | None:
         tmp = None
         return None
     except OSError as exc:
-        return f"{REPORT}: cannot write report ({type(exc).__name__}: {exc.strerror or exc})"
+        return _redact_text(
+            f"{_display_path(REPORT)}: cannot write report ({type(exc).__name__}: {exc.strerror or exc})"
+        )
     finally:
         if tmp is not None:
             try:
@@ -336,6 +441,10 @@ def lock_staleness(lock: Path, now: float | None = None) -> tuple[bool, str]:
         except OSError:
             return False, "unreadable"
     age = now - created
+    if age < -1.0:
+        if pid is not None and _pid_alive(pid):
+            return False, ""
+        return True, f"timestamp is in the future by {int(-age)}s (clock moved back)"
     if age > LOCK_STALE_AFTER:
         return True, f"held for {int(age)}s (limit {LOCK_STALE_AFTER}s)"
     if pid is not None and not _pid_alive(pid):
@@ -372,22 +481,27 @@ def main(argv: list[str] | None = None) -> int:
 
     if not args.watch:
         report = run_check()
-        report_error = write_report(report)
+        report_error = None
+        if report["profile"]["ok"]:
+            report_error = write_report(report)
         if report_error:
-            print(f"Error: {report_error}", file=sys.stderr)
+            print(f"Error: {_redact_text(report_error)}", file=sys.stderr)
         profile_error = report["profile"].get("error")
         if profile_error:
-            print(f"Error: {profile_error}", file=sys.stderr)
+            print(f"Error: {_redact_text(profile_error)}", file=sys.stderr)
         print(json.dumps(report, indent=2, sort_keys=True))
         return 0 if report["status"] == "OK" and report_error is None else 1
 
     if not GIT_DIR.is_dir():
-        print(f"Error: {GIT_DIR}: state folder is missing", file=sys.stderr)
+        print(f"Error: {_display_path(GIT_DIR)}: state folder is missing", file=sys.stderr)
         return 2
     try:
         acquired = acquire_lock()
     except OSError as exc:
-        print(f"Error: {LOCK}: cannot create lock ({type(exc).__name__}: {exc.strerror or exc})", file=sys.stderr)
+        print(
+            f"Error: {_display_path(LOCK)}: cannot create lock ({type(exc).__name__}: {exc.strerror or exc})",
+            file=sys.stderr,
+        )
         return 2
     if not acquired:
         print("another repo_health instance holds the lock", file=sys.stderr)
@@ -398,12 +512,14 @@ def main(argv: list[str] | None = None) -> int:
             report = run_check()
             interval, level = next_interval(bool(report["pressure"]), level)
             report["next_check_seconds"] = interval
-            report_error = write_report(report)
+            report_error = None
+            if report["profile"]["ok"]:
+                report_error = write_report(report)
             if report_error:
-                print(f"Error: {report_error}", file=sys.stderr)
+                print(f"Error: {_redact_text(report_error)}", file=sys.stderr)
             profile_error = report["profile"].get("error")
             if profile_error:
-                print(f"Error: {profile_error}", file=sys.stderr)
+                print(f"Error: {_redact_text(profile_error)}", file=sys.stderr)
             if args.json:
                 print(json.dumps(report, indent=2, sort_keys=True), flush=True)
             time.sleep(interval)
